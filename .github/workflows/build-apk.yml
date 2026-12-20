@@ -1,0 +1,75 @@
+name: Build ORG SERIES APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.29.3"
+          channel: stable
+          cache: true
+
+      - name: Generate Android platform files
+        run: flutter create --org com.orgseries --project-name org_series --platforms=android .
+
+      - name: Patch AndroidManifest and minSdk
+        run: |
+          python3 - <<'PY'
+          p = "android/app/src/main/AndroidManifest.xml"
+          s = open(p).read()
+          perms = '''    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-feature android:name="android.software.midi" android:required="false"/>
+              <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
+              '''
+          svc = '''    <service android:name="flutter.overlay.window.flutter_overlay_window.OverlayService"
+                       android:exported="false" android:foregroundServiceType="specialUse"/>
+              '''
+          if "SYSTEM_ALERT_WINDOW" not in s:
+              s = s.replace("<application", perms + "<application", 1)
+              s = s.replace("</application>", svc + "</application>", 1)
+          open(p, "w").write(s)
+          PY
+          for f in android/app/build.gradle android/app/build.gradle.kts; do
+            [ -f "$f" ] && sed -i -E 's/minSdk(Version)?( =|) *flutter\.minSdkVersion/minSdk = 23/; s/minSdkVersion flutter\.minSdkVersion/minSdkVersion 23/' "$f" || true
+          done
+
+      - run: flutter pub get
+
+      - name: Patch plugins for Gradle (remove jcenter)
+        run: |
+          find "$HOME/.pub-cache/hosted" -path "*flutter_midi_command*/android/build.gradle*" -exec sed -i '/jcenter()/d' {} +
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ORG_SERIES_apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Publish GitHub Release (APK)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: ORG SERIES build ${{ github.run_number }}
+          files: build/app/outputs/flutter-apk/app-release.apk
